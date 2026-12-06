@@ -17,6 +17,8 @@ class RookieFallbackDecision:
     blended_profile_vec: list[float]
     cache_generation: int
     trigger_codes: list[str] = field(default_factory=list)
+    quarantined_workout_ids: list[str] = field(default_factory=list)
+    spike_step_count: int = 0
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -31,4 +33,6 @@ class RookieFallbackDecision:
             "blended_profile_vec": list(self.blended_profile_vec),
             "cache_generation": self.cache_generation,
             "trigger_codes": list(self.trigger_codes),
+            "quarantined_workout_ids": list(self.quarantined_workout_ids),
+            "spike_step_count": self.spike_step_count,
         }

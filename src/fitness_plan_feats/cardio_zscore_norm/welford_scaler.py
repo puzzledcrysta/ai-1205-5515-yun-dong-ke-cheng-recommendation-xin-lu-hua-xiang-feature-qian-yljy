@@ -4,7 +4,7 @@ import math
 from typing import Sequence
 
 from fitness_plan_feats.pulse_schema_vault.contracts import PulseViewProfile
-from fitness_plan_feats.sensor_null_imputer.contracts import ImputationResult
+from fitness_plan_feats.sensor_null_imputer.contracts import ImputationResult, ImputedWorkoutPoint
 from .contracts import CardioNormBundle, NormalizedWorkoutStep
 
 
@@ -49,12 +49,56 @@ def normalize_signal_series(series: Sequence[float], variance_floor: float = 1e-
     return [(float(v) - mean) / std for v in series], mean, False
 
 
+# Channels monitored for single-channel spikes: (point attribute, view cardio_moments key).
+# session_hr_bpm has no population moment band in the view spec and stays on the
+# composite z-radius path instead of the single-channel spike path.
+_SPIKE_MONITORED_CHANNELS: tuple[tuple[str, str], ...] = (
+    ("resting_hr_bpm", "resting_hr"),
+    ("rmssd_ms", "rmssd"),
+    ("vo2_max_mlkg", "vo2"),
+)
+
+
+def detect_single_channel_spikes(
+    points: Sequence[ImputedWorkoutPoint],
+    profile: PulseViewProfile,
+    spike_z_threshold: float = 4.0,
+    spike_normal_band: float = 3.0,
+) -> list[list[str]]:
+    """Flag steps where exactly one monitored channel surges while the rest stay normal.
+
+    A step is a single-channel spike when exactly one channel's population |z|
+    reaches ``spike_z_threshold`` and every other monitored channel stays inside
+    ``spike_normal_band``. Multi-channel blowouts are left to the composite
+    z-radius / JS-divergence OOD path instead of being quarantined here.
+    """
+    flags: list[list[str]] = []
+    for pt in points:
+        z_by_channel: dict[str, float] = {}
+        for attr, moment_key in _SPIKE_MONITORED_CHANNELS:
+            band = profile.cardio_moments.get(moment_key)
+            if band is None or band.sigma <= 0.0:
+                continue
+            z_by_channel[attr] = (float(getattr(pt, attr)) - band.mu) / band.sigma
+        over = sorted(ch for ch, z in z_by_channel.items() if abs(z) >= spike_z_threshold)
+        others_calm = all(
+            abs(z) < spike_normal_band for ch, z in z_by_channel.items() if ch not in over
+        )
+        if len(over) == 1 and others_calm:
+            flags.append(over)
+        else:
+            flags.append([])
+    return flags
+
+
 def normalize_cardio_stream(
     imputation: ImputationResult,
     profile: PulseViewProfile,
     variance_floor: float = 1e-8,
     cache_generation: int = 1,
     served_from_cache: bool = False,
+    spike_z_threshold: float = 4.0,
+    spike_normal_band: float = 3.0,
 ) -> CardioNormBundle:
     """Normalize wearable heart-rate signals using local shift-invariant Welford + view moments."""
     pts = imputation.points
@@ -69,12 +113,20 @@ def normalize_cardio_stream(
             cache_generation=cache_generation,
             served_from_cache=served_from_cache,
             channel_means={},
+            spike_step_count=0,
+            channel_spike_counts={},
         )
 
     rhr_z_seq, rhr_mu, rhr_flat = normalize_signal_series([p.resting_hr_bpm for p in pts], variance_floor)
     rmssd_z_seq, rmssd_mu, rmssd_flat = normalize_signal_series([p.rmssd_ms for p in pts], variance_floor)
     vo2_z_seq, vo2_mu, vo2_flat = normalize_signal_series([p.vo2_max_mlkg for p in pts], variance_floor)
     shr_z_seq, shr_mu, shr_flat = normalize_signal_series([p.session_hr_bpm for p in pts], variance_floor)
+    spike_flags = detect_single_channel_spikes(
+        pts,
+        profile,
+        spike_z_threshold=spike_z_threshold,
+        spike_normal_band=spike_normal_band,
+    )
 
     flat_names: list[str] = []
     if rhr_flat:
@@ -112,6 +164,7 @@ def normalize_cardio_stream(
             vo2_z=v_out,
             session_hr_z=s_out,
             intensity_index=intensity,
+            spike_channels=spike_flags[i],
         )
         steps.append(step)
         for dim, val in enumerate(step.to_row()):
@@ -119,6 +172,10 @@ def normalize_cardio_stream(
 
     n_steps = len(steps)
     profile_vec = [round(v / n_steps, 8) for v in acc_vec]
+    channel_spike_counts: dict[str, int] = {}
+    for flags in spike_flags:
+        for ch in flags:
+            channel_spike_counts[ch] = channel_spike_counts.get(ch, 0) + 1
     return CardioNormBundle(
         member_id=imputation.member_id,
         view_name=profile.view_name,
@@ -134,4 +191,6 @@ def normalize_cardio_stream(
             "vo2_max_mlkg": round(vo2_mu, 6),
             "session_hr_bpm": round(shr_mu, 6),
         },
+        spike_step_count=sum(1 for f in spike_flags if f),
+        channel_spike_counts=channel_spike_counts,
     )

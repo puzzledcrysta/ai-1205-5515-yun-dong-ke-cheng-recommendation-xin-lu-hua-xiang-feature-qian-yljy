@@ -12,6 +12,7 @@ class CompiledPlanRow:
     plan_input_vector: list[float]
     pooled_workout_mean: list[float]
     workout_mask: list[int]
+    quarantined_workout_ids: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -21,6 +22,7 @@ class CompiledPlanRow:
             "plan_input_vector": list(self.plan_input_vector),
             "pooled_workout_mean": list(self.pooled_workout_mean),
             "workout_mask": list(self.workout_mask),
+            "quarantined_workout_ids": list(self.quarantined_workout_ids),
         }
 
 

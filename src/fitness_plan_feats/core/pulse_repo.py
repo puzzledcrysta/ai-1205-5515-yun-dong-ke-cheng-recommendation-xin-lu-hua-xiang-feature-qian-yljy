@@ -148,4 +148,8 @@ def read_policy_settings(policy_file: str | Path | None = None) -> dict[str, Any
         "rookie_min_sessions": 3,
         "rookie_tenure_days": 14,
         "max_packet_steps": 8,
+        "spike_z_threshold": 4.0,
+        "spike_normal_band": 3.0,
+        "spike_persistent_min_count": 2,
+        "spike_persistent_min_ratio": 0.5,
     }

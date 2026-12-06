@@ -52,11 +52,15 @@ def handle_degraded(args: argparse.Namespace) -> dict[str, Any]:
         oof_res = orch.compile_member_features(corrupted["oof_and_future_leakage"])
         dropout_res = orch.compile_member_features(corrupted["sensor_dropout_all_missing"])
         flatline_res = orch.compile_member_features(corrupted["offset_flatline_hr_ood"])
+        spike_res = orch.compile_member_features(corrupted["single_channel_rhr_spike"])
+        spike_persistent_res = orch.compile_member_features(corrupted["single_channel_rhr_spike_persistent"])
         return {
             "mode": "degraded",
             "oof_and_future_leakage": oof_res,
             "sensor_dropout_all_missing": dropout_res,
             "offset_flatline_hr_ood": flatline_res,
+            "single_channel_rhr_spike": spike_res,
+            "single_channel_rhr_spike_persistent": spike_persistent_res,
             "audit_stats": orch.audits.compute_stats().as_dict(),
         }
 

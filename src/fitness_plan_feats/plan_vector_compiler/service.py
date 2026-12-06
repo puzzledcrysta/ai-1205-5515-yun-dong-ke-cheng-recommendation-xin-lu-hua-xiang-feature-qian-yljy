@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 from typing import Sequence
 
 from fitness_plan_feats.cardio_zscore_norm.contracts import CardioNormBundle
@@ -17,24 +18,27 @@ class PlanVectorCompilerService:
         self._bound_hash: str | None = None
         self._generation: int = 0
         self._gains_cache: dict[str, list[float]] = {}
+        self._lock = threading.RLock()
 
     @property
     def cache_generation(self) -> int:
         return self._generation
 
     def sync_view_hash(self, view_config_hash: str) -> bool:
-        if self._bound_hash != view_config_hash:
-            self._gains_cache.clear()
-            self._bound_hash = view_config_hash
-            self._generation += 1
-            return True
-        return False
+        with self._lock:
+            if self._bound_hash != view_config_hash:
+                self._gains_cache.clear()
+                self._bound_hash = view_config_hash
+                self._generation += 1
+                return True
+            return False
 
     def _get_channel_gains(self, profile: PulseViewProfile) -> list[float]:
         self.sync_view_hash(profile.view_config_hash)
-        cached = self._gains_cache.get(profile.view_config_hash)
-        if cached is not None:
-            return cached
+        with self._lock:
+            cached = self._gains_cache.get(profile.view_config_hash)
+            if cached is not None:
+                return cached
         endurance = float(profile.zone_priors.get("z2_endurance", 0.35))
         peak = float(profile.zone_priors.get("z5_peak", 0.05))
         gains = [
@@ -44,7 +48,9 @@ class PlanVectorCompilerService:
             0.90,
             round(1.00 + 0.50 * peak, 6),
         ]
-        self._gains_cache[profile.view_config_hash] = gains
+        with self._lock:
+            if self._bound_hash == profile.view_config_hash:
+                self._gains_cache[profile.view_config_hash] = gains
         return gains
 
     def compile_packet(

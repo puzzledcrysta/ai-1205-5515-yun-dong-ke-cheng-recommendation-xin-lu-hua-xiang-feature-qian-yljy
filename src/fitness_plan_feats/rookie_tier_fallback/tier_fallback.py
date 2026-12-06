@@ -66,42 +66,93 @@ def decide_rookie_and_ood_fallback(
     rookie_tenure_days: int = 14,
     ood_js_threshold: float = 0.22,
     ood_z_radius: float = 3.2,
+    spike_persistent_min_count: int = 2,
+    spike_persistent_min_ratio: float = 0.5,
     cache_generation: int = 1,
 ) -> RookieFallbackDecision:
-    """Evaluate OOD drift and rookie tenure to select multi-tier fallback."""
-    n_sessions = len(norm_bundle.steps)
-    is_rookie = (tenure_days < rookie_tenure_days) or (n_sessions < rookie_min_sessions)
+    """Evaluate OOD drift, single-channel spikes and rookie tenure to select the fallback tier.
 
-    live_vec = list(norm_bundle.member_profile_vec[:5])
+    System adjudication criteria for single-channel sensor spikes (e.g. resting
+    heart rate surging while every other channel stays normal):
+
+    - **Transient** (fewer than ``spike_persistent_min_count`` spiking steps or
+      below ``spike_persistent_min_ratio`` of sessions): quarantine the spiking
+      steps only. They are excluded from the live vector here and masked out of
+      course-feature pooling downstream, but the member keeps their tier —
+      occasional loose-band noise must not hurt seasoned members.
+    - **Persistent** (at least ``spike_persistent_min_count`` steps AND at least
+      ``spike_persistent_min_ratio`` of sessions): flag OOD and route to the
+      TIER_3 safe fallback so a genuinely drifting device cannot push
+      high-intensity courses.
+    - **All-missing guard**: every (fully imputed) step is quarantined so no
+      anomalous sample leaks into course features.
+    """
+    n_sessions = len(norm_bundle.steps)
+    spike_ids = [s.workout_id for s in norm_bundle.steps if s.spike_channels]
+    spike_count = len(spike_ids)
+    spike_ratio = (spike_count / n_sessions) if n_sessions else 0.0
+    persistent_spike = (
+        spike_count >= max(1, int(spike_persistent_min_count))
+        and spike_ratio >= max(0.0, float(spike_persistent_min_ratio))
+    )
+
+    clean_rows = [s.to_row() for s in norm_bundle.steps if not s.spike_channels]
+    n_clean = len(clean_rows)
+    if clean_rows:
+        live_vec = [round(math.fsum(col) / n_clean, 8) for col in zip(*clean_rows)]
+    elif spike_count:
+        live_vec = [0.0, 0.0, 0.0, 0.0, 0.0]
+    else:
+        live_vec = list(norm_bundle.member_profile_vec[:5])
     while len(live_vec) < 5:
         live_vec.append(0.0)
 
+    quarantined: list[str] = list(spike_ids)
+    if all_missing_guarded:
+        for step in norm_bundle.steps:
+            if step.workout_id not in quarantined:
+                quarantined.append(step.workout_id)
+
+    effective_sessions = n_clean
+    is_rookie = (tenure_days < rookie_tenure_days) or (effective_sessions < rookie_min_sessions)
+
     z_radius = math.sqrt(math.fsum(v * v for v in live_vec[:4]))
     js_score = compute_zone_js_divergence(zone_distribution, profile.zone_priors)
-    ood_flagged = (js_score >= ood_js_threshold) or (z_radius >= ood_z_radius)
+    ood_flagged = (js_score >= ood_js_threshold) or (z_radius >= ood_z_radius) or persistent_spike
 
     codes: list[str] = []
     if n_sessions == 0:
         codes.append("NO_VALID_SESSIONS")
     if all_missing_guarded:
         codes.append("SENSOR_ALL_MISSING_GUARDED")
+    if spike_count:
+        ch_label = "+".join(
+            sorted({ch for s in norm_bundle.steps if s.spike_channels for ch in s.spike_channels})
+        )
+        if persistent_spike:
+            codes.append(f"SINGLE_CHANNEL_SPIKE_PERSISTENT(ch={ch_label},steps={spike_count}/{n_sessions})")
+        else:
+            codes.append(f"SINGLE_CHANNEL_SPIKE_QUARANTINED(ch={ch_label},steps={spike_count}/{n_sessions})")
     if is_rookie:
-        codes.append(f"ROOKIE_MEMBER(tenure={tenure_days}d,sessions={n_sessions})")
+        codes.append(f"ROOKIE_MEMBER(tenure={tenure_days}d,sessions={effective_sessions})")
     if ood_flagged:
         codes.append(f"OOD_DRIFT(js={js_score:.4f},z_rad={z_radius:.4f})")
 
     prior_list = [float(x) for x in age_prior_vec[:5]]
-    if n_sessions == 0 or all_missing_guarded:
+    quarantine_emptied_stream = spike_count > 0 and n_clean == 0 and not persistent_spike
+    if n_sessions == 0 or all_missing_guarded or quarantine_emptied_stream:
         tier = "TIER_2_AGE_BRACKET_PRIOR"
         out_vec = [round(x, 8) for x in prior_list]
         degraded = True
+        if quarantine_emptied_stream:
+            codes.append("ALL_STEPS_QUARANTINED")
     elif ood_flagged:
         tier = "TIER_3_OOD_SAFE_FALLBACK"
         out_vec = [round(0.20 * lv + 0.80 * pv, 8) for lv, pv in zip(live_vec, prior_list)]
         degraded = True
     elif is_rookie:
         tier = "TIER_1_ROOKIE_SPARSE_BLEND"
-        alpha = max(0.25, min(0.75, n_sessions / max(1, rookie_min_sessions)))
+        alpha = max(0.25, min(0.75, effective_sessions / max(1, rookie_min_sessions)))
         out_vec = [round(alpha * lv + (1.0 - alpha) * pv, 8) for lv, pv in zip(live_vec, prior_list)]
         degraded = True
     else:
@@ -121,4 +172,6 @@ def decide_rookie_and_ood_fallback(
         blended_profile_vec=out_vec,
         cache_generation=cache_generation,
         trigger_codes=codes,
+        quarantined_workout_ids=quarantined,
+        spike_step_count=spike_count,
     )

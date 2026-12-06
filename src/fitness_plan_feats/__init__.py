@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -28,26 +29,37 @@ class FitnessFeatureOrchestrator:
         )
         self.scaler = CardioZscoreNormService(
             variance_floor=float(self.policy.get("chan_variance_floor", 1e-8)),
+            spike_z_threshold=float(self.policy.get("spike_z_threshold", 4.0)),
+            spike_normal_band=float(self.policy.get("spike_normal_band", 3.0)),
         )
         self.rookie_router = RookieTierFallbackService(
             rookie_min_sessions=int(self.policy.get("rookie_min_sessions", 3)),
             rookie_tenure_days=int(self.policy.get("rookie_tenure_days", 14)),
             ood_js_threshold=float(self.policy.get("ood_js_threshold", 0.22)),
             ood_z_radius=float(self.policy.get("ood_z_radius", 3.2)),
+            spike_persistent_min_count=int(self.policy.get("spike_persistent_min_count", 2)),
+            spike_persistent_min_ratio=float(self.policy.get("spike_persistent_min_ratio", 0.5)),
         )
         self.compiler = PlanVectorCompilerService(
             max_steps=int(self.policy.get("max_packet_steps", 8)),
         )
         self.audits = PulseFeatAuditService(self.vault_db)
+        self._view_lock = threading.RLock()
         self.vault_svc.bootstrap_defaults()
 
     def broadcast_view_hash(self, view_config_hash: str) -> dict[str, bool]:
-        """Invalidate downstream caches across 3 modules on view_config_hash change."""
-        return {
-            "cardio_zscore_norm": self.scaler.sync_view_hash(view_config_hash),
-            "rookie_tier_fallback": self.rookie_router.sync_view_hash(view_config_hash),
-            "plan_vector_compiler": self.compiler.sync_view_hash(view_config_hash),
-        }
+        """Invalidate downstream caches across 3 modules on view_config_hash change.
+
+        The broadcast is serialized under a single lock so a concurrent view
+        switch flushes all three module caches as one synchronous step; each
+        module additionally guards its own cache against stale re-insertion.
+        """
+        with self._view_lock:
+            return {
+                "cardio_zscore_norm": self.scaler.sync_view_hash(view_config_hash),
+                "rookie_tier_fallback": self.rookie_router.sync_view_hash(view_config_hash),
+                "plan_vector_compiler": self.compiler.sync_view_hash(view_config_hash),
+            }
 
     def activate_profile_view(
         self,

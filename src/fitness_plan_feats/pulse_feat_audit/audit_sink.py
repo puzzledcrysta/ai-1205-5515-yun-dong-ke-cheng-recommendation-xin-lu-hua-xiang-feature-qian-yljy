@@ -27,6 +27,7 @@ def write_pulse_audit_record(
     packet_payload = {
         "packet_id": packet.packet_id,
         "trigger_codes": list(decision.trigger_codes),
+        "quarantined_workout_ids": list(getattr(decision, "quarantined_workout_ids", []) or []),
         "plan_input_vector": first_vec,
     }
     packet_json = json.dumps(packet_payload, ensure_ascii=False, sort_keys=True)

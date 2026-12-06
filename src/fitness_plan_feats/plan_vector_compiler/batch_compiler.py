@@ -8,15 +8,29 @@ from fitness_plan_feats.rookie_tier_fallback.contracts import RookieFallbackDeci
 from .contracts import CompiledPlanPacket, CompiledPlanRow, PacketParityReport
 
 
-def pool_masked_workouts(bundle: CardioNormBundle, max_steps: int) -> tuple[list[float], list[int]]:
-    """Average normalized workout vectors over valid step positions only."""
+def pool_masked_workouts(
+    bundle: CardioNormBundle,
+    max_steps: int,
+    quarantined_ids: Sequence[str] | None = None,
+) -> tuple[list[float], list[int]]:
+    """Average normalized workout vectors over valid, non-quarantined step positions only.
+
+    Quarantined (anomalous or fully-imputed-guard) steps keep ``mask=0`` and
+    contribute nothing to the pooled mean, so anomalous samples never leak
+    into course recommendation features.
+    """
+    blocked = frozenset(str(w) for w in (quarantined_ids or ()))
     dims = 5
     totals = [0.0] * dims
     mask: list[int] = []
     hits = 0
     for idx in range(max_steps):
         if idx < len(bundle.steps):
-            row_vals = bundle.steps[idx].to_row()
+            step = bundle.steps[idx]
+            if step.workout_id in blocked:
+                mask.append(0)
+                continue
+            row_vals = step.to_row()
             for d in range(dims):
                 totals[d] += float(row_vals[d])
             mask.append(1)
@@ -56,7 +70,8 @@ def compile_plan_packet(
     active_count = 0
 
     for bundle, dec in zip(bundles, decisions):
-        pooled_mean, w_mask = pool_masked_workouts(bundle, max_steps=max_steps)
+        quarantined = [str(w) for w in (getattr(dec, "quarantined_workout_ids", None) or [])]
+        pooled_mean, w_mask = pool_masked_workouts(bundle, max_steps=max_steps, quarantined_ids=quarantined)
         merged: list[float] = []
         for idx, (bv, pm) in enumerate(zip(dec.blended_profile_vec, pooled_mean)):
             gain = float(channel_gains[idx]) if idx < len(channel_gains) else 1.0
@@ -70,6 +85,7 @@ def compile_plan_packet(
                 plan_input_vector=unit_vec,
                 pooled_workout_mean=pooled_mean,
                 workout_mask=w_mask,
+                quarantined_workout_ids=quarantined,
             )
         )
         active_count += 1

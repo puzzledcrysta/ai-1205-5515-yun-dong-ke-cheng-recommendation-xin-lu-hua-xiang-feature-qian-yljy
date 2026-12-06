@@ -12,6 +12,7 @@ class NormalizedWorkoutStep:
     vo2_z: float
     session_hr_z: float
     intensity_index: float
+    spike_channels: list[str] = field(default_factory=list)
 
     def to_row(self) -> list[float]:
         return [self.rhr_z, self.rmssd_z, self.vo2_z, self.session_hr_z, self.intensity_index]
@@ -24,6 +25,7 @@ class NormalizedWorkoutStep:
             "vo2_z": self.vo2_z,
             "session_hr_z": self.session_hr_z,
             "intensity_index": self.intensity_index,
+            "spike_channels": list(self.spike_channels),
         }
 
 
@@ -38,6 +40,8 @@ class CardioNormBundle:
     cache_generation: int
     served_from_cache: bool
     channel_means: dict[str, float] = field(default_factory=dict)
+    spike_step_count: int = 0
+    channel_spike_counts: dict[str, int] = field(default_factory=dict)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -50,4 +54,6 @@ class CardioNormBundle:
             "cache_generation": self.cache_generation,
             "served_from_cache": self.served_from_cache,
             "channel_means": dict(self.channel_means),
+            "spike_step_count": self.spike_step_count,
+            "channel_spike_counts": dict(self.channel_spike_counts),
         }
